@@ -10,7 +10,7 @@ export const generateImage = async (prompt: string): Promise<string> => {
 
   try {
     const imageResult = await openai.images.generate({
-      model: "gpt-image-1.5",
+      model: "gpt-image-2.6-flare",
       prompt,
       size: "1024x1024",
     });
