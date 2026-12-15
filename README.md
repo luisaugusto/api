@@ -175,3 +175,48 @@ Examples:
 
 ## Security
 - Anyone with the URL can view the ICS/API responses. For private use, add a `key=...` query param check in the API handlers and pass it in your URLs.
+
+## Tabletop Ledger board game catalog
+
+`POST /api/board-games` accepts JSON and requires an `X-Firebase-AppCheck`
+token issued for the configured Ledger iOS registration. It does not accept a
+shared client secret, and other apps in the Firebase project are not allowed.
+
+- Search: `{"operation":"search","query":"Dune"}` returns up to five games in
+  provider order. Keep the stable UUID, display the year when present, and
+  distinguish different catalog IDs with the same title.
+- Expansions: `{"operation":"expansions","gameId":"<BGDB UUID>"}` returns direct
+  expansions from the game's BGDB record. Do not call while typing.
+- Success: `{"provider":"bgdb","data":[{"id":"...","name":"Dune","kind":"game","yearPublished":2019}]}`.
+  Year can be null or absent. Cover art is not returned. Show linked
+  [BGDB attribution](https://theboardgamedb.com/api-terms) where results are shown.
+- Errors: `{"error":{"code":"..."}}`. Respect the `Retry-After` seconds on
+  `429 rate_limited`; a lookup failure should never block manual logging.
+  `401 app_not_verified` means App Check failed; `503 catalog_not_configured`
+  means this deployment isn't enabled. Other upstream failures map to sanitized 502/504.
+
+Set the following on Vercel, then redeploy. Scope Production to the Production App
+Check registration; use separate registrations and only branch-scoped variables
+for any Preview tests. Do not register an App Check debug token on the production
+registration.
+
+- `BGDB_API_KEY`: mark **Sensitive**, server only. Confirm the plan covers the
+  app's use before enabling. A free token does not grant commercial rights.
+- `LEDGER_FIREBASE_PROJECT_NUMBER`: numeric project number.
+- `LEDGER_FIREBASE_APP_ID`: the Firebase iOS App ID, not the Apple bundle ID.
+
+Enable [Firebase App Check with Apple App Attest](https://firebase.google.com/docs/app-check/ios/app-attest-provider)
+for Ledger, and [attach short-lived tokens](https://firebase.google.com/docs/app-check/ios/custom-resource)
+to requests from the iOS app. No user sign-in is needed. This verifies the
+registered app, not the person; a stolen token can be replayed until it
+expires. Before a wider rollout, add a route-specific abuse limit and monitor
+the shared provider quota. Do not bypass App Check for the simulator in Production.
+
+Vercel logs one `board_game_provider_request` per provider call, by operation
+and outcome. An upstream 429 rate is 429 outcomes divided by all provider
+attempts. Authentication rejections, invalid input, app-local cache hits and
+client cooldowns do not count toward that denominator. The route never logs
+search text, IDs, tokens or raw provider responses. Keep any PostHog reporting
+in Ledger consent-gated.
+
+Run `npm run test:board-games` for the route, parser, upstream and App Check tests.
