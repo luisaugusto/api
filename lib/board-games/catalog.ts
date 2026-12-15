@@ -1,3 +1,4 @@
+import { Client } from "undici";
 import { z } from "zod";
 
 const id = z.string().uuid();
@@ -30,12 +31,41 @@ const expansionData = z.object({
 
 type Input = z.infer<typeof request>;
 type Row = z.infer<typeof row>;
-type Fetch = typeof fetch;
+type Transport = (path: string, key: string) => Promise<Response>;
 
 export const parseCatalogRequest = (body: unknown): Input | undefined =>
   request.safeParse(body).data;
 
-const baseURL = "https://api.theboardgamedb.com";
+// The origin is fixed at client construction. Only a relative request path
+// reaches the transport, and Client.request does not follow redirects.
+const providerClient = new Client("https://api.theboardgamedb.com", {
+  maxResponseSize: 2 * 1024 * 1024,
+});
+
+const requestProvider: Transport = async (path, key) => {
+  const response = await providerClient.request({
+    headers: { accept: "application/json", authorization: `Bearer ${key}` },
+    method: "GET",
+    path,
+    signal: AbortSignal.timeout(4500),
+  });
+  const retryAfter = response.headers["retry-after"];
+  const headers =
+    typeof retryAfter === "string" ? { "retry-after": retryAfter } : {};
+  if (response.statusCode !== 200) {
+    await response.body.dump().catch(() => undefined);
+    return new Response(null, { headers, status: response.statusCode });
+  }
+  return new Response(await response.body.text(), { headers, status: 200 });
+};
+
+const providerPath = (input: Input): string => {
+  if (input.operation === "expansions") return `/v1/games/${input.gameId}`;
+  const params = new URLSearchParams();
+  params.set("q", input.query);
+  params.set("limit", "20");
+  return `/v1/suggest?${params.toString()}`;
+};
 
 export class CatalogError extends Error {
   public constructor(
@@ -95,24 +125,11 @@ const rowsFrom = (payload: unknown, input: Input): Row[] =>
 export const catalogLookup = async (
   input: Input,
   key: string,
-  fetcher: Fetch = fetch,
+  transport: Transport = requestProvider,
 ): Promise<{ data: Row[]; provider: "bgdb" }> => {
-  const url =
-    input.operation === "search"
-      ? new URL("/v1/suggest", baseURL)
-      : new URL(`/v1/games/${input.gameId}`, baseURL);
-  if (input.operation === "search") {
-    url.searchParams.set("q", input.query);
-    url.searchParams.set("limit", "20");
-  }
   let response: Response;
   try {
-    response = await fetcher(url, {
-      cache: "no-store",
-      headers: { Accept: "application/json", Authorization: `Bearer ${key}` },
-      redirect: "error",
-      signal: AbortSignal.timeout(4500),
-    });
+    response = await transport(providerPath(input), key);
   } catch (error) {
     const timeout = error instanceof Error && error.name === "TimeoutError";
     throw new CatalogError(

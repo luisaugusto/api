@@ -63,13 +63,9 @@ test("forwards a bounded BGDB lookup and keeps distinct Dune editions, without c
   const result = await catalogLookup(
     { operation: "search", query: "Dune" },
     "synthetic-token",
-    async (url, init) => {
-      assert.equal(
-        url.toString(),
-        "https://api.theboardgamedb.com/v1/suggest?q=Dune&limit=20",
-      );
-      assert.equal(init.headers.Authorization, "Bearer synthetic-token");
-      assert.equal(init.redirect, "error");
+    async (path, key) => {
+      assert.equal(path, "/v1/suggest?q=Dune&limit=20");
+      assert.equal(key, "synthetic-token");
       return Response.json({ data: items });
     },
   );
@@ -88,8 +84,8 @@ test("returns only explicitly related expansion rows and maps errors safely", as
   const gameId = makeRow("10", "Base").id;
   const input = { operation: "expansions", gameId };
   const expansion = makeRow("11", "Expansion", "expansion");
-  const result = await catalogLookup(input, "synthetic-token", async (url) => {
-    assert.equal(url.pathname, "/v1/games/" + gameId);
+  const result = await catalogLookup(input, "synthetic-token", async (path) => {
+    assert.equal(path, "/v1/games/" + gameId);
     return Response.json({
       data: {
         kind: "game",
