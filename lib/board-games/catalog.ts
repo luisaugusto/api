@@ -36,8 +36,8 @@ type Transport = (path: string, key: string) => Promise<Response>;
 export const parseCatalogRequest = (body: unknown): Input | undefined =>
   request.safeParse(body).data;
 
-// The origin is fixed at client construction. Only a relative request path
-// reaches the transport, and Client.request does not follow redirects.
+// The origin is fixed at client construction.
+// The client receives only a relative path and never follows redirects.
 const providerClient = new Client("https://api.theboardgamedb.com", {
   maxResponseSize: 2 * 1024 * 1024,
 });
