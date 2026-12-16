@@ -13,15 +13,21 @@ const config = (): (AppCheckConfig & { key: string }) | undefined => {
   const key = process.env.BGDB_API_KEY?.trim();
   const project = process.env.LEDGER_FIREBASE_PROJECT_NUMBER?.trim();
   const app = process.env.LEDGER_FIREBASE_APP_ID?.trim();
+  const previewApp = process.env.LEDGER_PREVIEW_FIREBASE_APP_ID?.trim();
+  const appId = /^1:(?<project>\d+):ios:[0-9a-fA-F]+$/u;
   if (
     !key ||
     !project ||
     !/^\d+$/u.test(project) ||
-    !app?.startsWith(`1:${project}:ios:`)
+    !app ||
+    appId.exec(app)?.groups?.project !== project ||
+    (previewApp &&
+      (previewApp === app ||
+        appId.exec(previewApp)?.groups?.project !== project))
   ) {
     return undefined;
   }
-  return { app, key, project };
+  return { apps: previewApp ? [app, previewApp] : [app], key, project };
 };
 
 const auth = async (

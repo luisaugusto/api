@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { generateKeyPair, SignJWT } from "jose";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { verifiedApp } from "../dist/lib/board-games/app-check.js";
 import {
   catalogLookup,
@@ -132,7 +132,10 @@ test("returns only explicitly related expansion rows and maps errors safely", as
 });
 
 test("App Check requires a signed, unexpired token for the exact Ledger registration", async () => {
-  const config = { project: "123456", app: "1:123456:ios:abcd" };
+  const config = {
+    project: "123456",
+    apps: ["1:123456:ios:abcd", "1:123456:ios:ef01"],
+  };
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const other = await generateKeyPair("RS256");
   const signatureKey = async () => publicKey;
@@ -143,12 +146,21 @@ test("App Check requires a signed, unexpired token for the exact Ledger registra
         options.iss ?? "https://firebaseappcheck.googleapis.com/123456",
       )
       .setAudience(options.aud ?? "projects/123456")
-      .setSubject(options.sub ?? config.app)
+      .setSubject(options.sub ?? config.apps[0])
       .setExpirationTime(options.exp ?? "10m")
       .sign(options.sign ?? privateKey);
   assert.equal(await verifiedApp(await token(), config, signatureKey), true);
+  assert.equal(
+    await verifiedApp(
+      await token({ sub: config.apps[1] }),
+      config,
+      signatureKey,
+    ),
+    true,
+  );
   for (const options of [
-    { sub: "1:123456:ios:other" },
+    { sub: "1:123456:ios:cafe" },
+    { sub: "1:123456:ios:abcd0" },
     { exp: 2 },
     { aud: "projects/other" },
     { iss: "https://firebaseappcheck.googleapis.com/other" },
@@ -162,12 +174,12 @@ test("App Check requires a signed, unexpired token for the exact Ledger registra
   }
 });
 
-test("HTTP entry point rejects missing setup or proof without any upstream fetch", async () => {
-  const run = async (method) => {
+test("HTTP entry point enforces the configured Ledger app IDs before lookup", async (t) => {
+  const run = async (method, token) => {
     const headers = {};
     let status, body;
     await handler(
-      { method, headers: {} },
+      { method, headers: token ? { "x-firebase-appcheck": token } : {} },
       {
         setHeader: (key, value) => {
           headers[key] = value;
@@ -182,18 +194,60 @@ test("HTTP entry point rejects missing setup or proof without any upstream fetch
     );
     return { status, headers, body };
   };
+  const envKeys = [
+    "BGDB_API_KEY",
+    "LEDGER_FIREBASE_PROJECT_NUMBER",
+    "LEDGER_FIREBASE_APP_ID",
+    "LEDGER_PREVIEW_FIREBASE_APP_ID",
+  ];
+  const existing = envKeys.map((key) => process.env[key]);
+  for (const key of envKeys) delete process.env[key];
+  t.after(() => {
+    envKeys.forEach((key, index) => {
+      if (existing[index] === undefined) delete process.env[key];
+      else process.env[key] = existing[index];
+    });
+  });
   assert.equal((await run("GET")).status, 405);
   assert.equal((await run("POST")).status, 503);
   process.env.BGDB_API_KEY = "synthetic-token";
   process.env.LEDGER_FIREBASE_PROJECT_NUMBER = "123456";
   process.env.LEDGER_FIREBASE_APP_ID = "1:123456:ios:abcd";
-  try {
-    const result = await run("POST");
-    assert.equal(result.status, 401);
-    assert.equal(result.headers["Cache-Control"], "private, no-store");
-  } finally {
-    delete process.env.BGDB_API_KEY;
-    delete process.env.LEDGER_FIREBASE_PROJECT_NUMBER;
-    delete process.env.LEDGER_FIREBASE_APP_ID;
+  const result = await run("POST");
+  assert.equal(result.status, 401);
+  assert.equal(result.headers["Cache-Control"], "private, no-store");
+
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+  const jwk = { ...(await exportJWK(publicKey)), kid: "fixture", alg: "RS256" };
+  const jwks = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ keys: [jwk] }),
+  );
+  const token = (subject) =>
+    new SignJWT({})
+      .setProtectedHeader({ alg: "RS256", typ: "JWT", kid: "fixture" })
+      .setIssuer("https://firebaseappcheck.googleapis.com/123456")
+      .setAudience("projects/123456")
+      .setSubject(subject)
+      .setExpirationTime("10m")
+      .sign(privateKey);
+
+  const prod = await token("1:123456:ios:abcd");
+  const preview = await token("1:123456:ios:ef01");
+  const unrelated = await token("1:123456:ios:cafe");
+  // Accepted proof reaches request validation; omit content type to stop before BGDB.
+  assert.equal((await run("POST", prod)).status, 400);
+  assert.equal((await run("POST", preview)).status, 401);
+  process.env.LEDGER_PREVIEW_FIREBASE_APP_ID = "1:123456:ios:ef01";
+  assert.equal((await run("POST", prod)).status, 400);
+  assert.equal((await run("POST", preview)).status, 400);
+  assert.equal((await run("POST", unrelated)).status, 401);
+  for (const id of [
+    "1:123456:ios:abcd",
+    "1:654321:ios:ef01",
+    "1:123456:ios:ef01-extra",
+  ]) {
+    process.env.LEDGER_PREVIEW_FIREBASE_APP_ID = id;
+    assert.equal((await run("POST", prod)).status, 503);
   }
+  assert.equal(jwks.mock.callCount(), 1);
 });
