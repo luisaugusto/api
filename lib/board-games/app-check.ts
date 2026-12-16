@@ -7,7 +7,7 @@ const appCheckKeys = createRemoteJWKSet(
 
 export interface AppCheckConfig {
   project: string;
-  app: string;
+  apps: readonly string[];
 }
 
 export const verifiedApp = async (
@@ -16,15 +16,14 @@ export const verifiedApp = async (
   key: JWTVerifyGetKey = appCheckKeys,
 ): Promise<boolean> => {
   try {
-    await jwtVerify(token, key, {
+    const { payload } = await jwtVerify(token, key, {
       algorithms: ["RS256"],
       audience: `projects/${config.project}`,
       issuer: `https://firebaseappcheck.googleapis.com/${config.project}`,
-      requiredClaims: ["exp"],
-      subject: config.app,
+      requiredClaims: ["exp", "sub"],
       typ: "JWT",
     });
-    return true;
+    return typeof payload.sub === "string" && config.apps.includes(payload.sub);
   } catch {
     return false;
   }

@@ -179,8 +179,9 @@ Examples:
 ## Tabletop Ledger board game catalog
 
 `POST /api/board-games` accepts JSON and requires an `X-Firebase-AppCheck`
-token issued for the configured Ledger iOS registration. It does not accept a
-shared client secret, and other apps in the Firebase project are not allowed.
+token issued for the configured production or Preview iOS registration. It does
+not accept a shared client secret, and other apps in the Firebase project are
+not allowed. Both builds use the same endpoint and share the upstream quota.
 
 - Search: `{"operation":"search","query":"Dune"}` returns up to five games in
   provider order. Keep the stable UUID, display the year when present, and
@@ -195,22 +196,28 @@ shared client secret, and other apps in the Firebase project are not allowed.
   `401 app_not_verified` means App Check failed; `503 catalog_not_configured`
   means this deployment isn't enabled. Other upstream failures map to sanitized 502/504.
 
-Set the following on Vercel, then redeploy. Scope Production to the Production App
-Check registration; use separate registrations and only branch-scoped variables
-for any Preview tests. Do not register an App Check debug token on the production
-registration.
+In Vercel, set these on the `api` project's **Production** environment, then
+deploy the updated backend. Register both Apple apps in the **same Firebase
+project**. No separate Vercel Preview deployment is required.
 
 - `BGDB_API_KEY`: mark **Sensitive**, server only. Confirm the plan covers the
   app's use before enabling. A free token does not grant commercial rights.
 - `LEDGER_FIREBASE_PROJECT_NUMBER`: numeric project number.
-- `LEDGER_FIREBASE_APP_ID`: the Firebase iOS App ID, not the Apple bundle ID.
+- `LEDGER_FIREBASE_APP_ID`: the Firebase iOS App ID for `app.luis.GameJournal`,
+  not its Apple bundle ID.
+- `LEDGER_PREVIEW_FIREBASE_APP_ID`: optional, distinct Firebase iOS App ID for
+  `app.luis.GameJournal.preview`. Leave it unset for production-only access.
+  A duplicate, malformed, or different-project ID fails configuration closed.
 
 Enable [Firebase App Check with Apple App Attest](https://firebase.google.com/docs/app-check/ios/app-attest-provider)
 for Ledger, and [attach short-lived tokens](https://firebase.google.com/docs/app-check/ios/custom-resource)
 to requests from the iOS app. No user sign-in is needed. This verifies the
 registered app, not the person; a stolen token can be replayed until it
 expires. Before a wider rollout, add a route-specific abuse limit and monitor
-the shared provider quota. Do not bypass App Check for the simulator in Production.
+the shared provider quota. For opt-in local Simulator development, keep any
+Firebase debug token private and register it only on the Preview app. The API
+still requires a valid App Check token. Do not register a debug token on the
+production app or ship debug credentials with any build.
 
 Vercel logs one `board_game_provider_request` per provider call, by operation
 and outcome. An upstream 429 rate is 429 outcomes divided by all provider
