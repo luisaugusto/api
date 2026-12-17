@@ -24,7 +24,7 @@ test("validates operation, arguments, UUID and normalized search", () => {
     { operation: "search", query: "Dune" },
   );
   assert.equal(
-    parseCatalogRequest({ operation: "search", query: "Du" }),
+    parseCatalogRequest({ operation: "search", query: "G" }),
     undefined,
   );
   assert.equal(
@@ -47,6 +47,16 @@ test("validates operation, arguments, UUID and normalized search", () => {
     parseCatalogRequest({ operation: "expansions", gameId: "../suggest" }),
     undefined,
   );
+});
+
+test("accepts and forwards a two-character game title", async () => {
+  const input = parseCatalogRequest({ operation: "search", query: "  Go  " });
+  assert.deepEqual(input, { operation: "search", query: "Go" });
+  const result = await catalogLookup(input, "synthetic-token", async (path) => {
+    assert.equal(path, "/v1/suggest?q=Go&limit=20");
+    return Response.json({ data: [makeRow("20", "Go")] });
+  });
+  assert.deepEqual(result.data.map((game) => game.name), ["Go"]);
 });
 
 test("forwards a bounded BGDB lookup and keeps distinct Dune editions, without covers", async () => {
