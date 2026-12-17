@@ -219,9 +219,19 @@ Firebase debug token private and register it only on the Preview app. The API
 still requires a valid App Check token. Do not register a debug token on the
 production app or ship debug credentials with any build.
 
+After App Check, the API uses [Vercel Runtime Cache](https://vercel.com/docs/caching/runtime-cache)
+to share successful, non-empty results across callers in the same region.
+Searches expire after 30 minutes; expansion lists expire after 12 hours. Keys
+are scoped to the operation and derived using a keyed hash, not raw search
+text. The cache is demand-driven, not a catalog mirror. No cache service setup
+is needed. Cache failures fall back to BGDB; errors (including 429) and empty
+results are not stored. Responses remain private and non-cacheable by clients
+or CDNs via HTTP. Vercel logs `board_game_catalog_cache` with the operation
+and hit, miss, or cache-error status, without keys or query text.
+
 Vercel logs one `board_game_provider_request` per provider call, by operation
 and outcome. An upstream 429 rate is 429 outcomes divided by all provider
-attempts. Authentication rejections, invalid input, app-local cache hits and
+attempts. Authentication rejections, invalid input, cache hits and
 client cooldowns do not count toward that denominator. The route never logs
 search text, IDs, tokens or raw provider responses. Keep any PostHog reporting
 in Ledger consent-gated.

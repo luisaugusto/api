@@ -7,6 +7,7 @@ import {
   parseCatalogRequest,
 } from "../dist/lib/board-games/catalog.js";
 import handler from "../dist/api/board-games/index.js";
+import { cachedCatalogLookup } from "../dist/lib/board-games/cache.js";
 
 const makeRow = (id, name, kind = "game", yearPublished = null) => ({
   id: "aa136100-0b18-4441-a3ae-0e22fd7665" + id,
@@ -250,4 +251,92 @@ test("HTTP entry point enforces the configured Ledger app IDs before lookup", as
     assert.equal((await run("POST", prod)).status, 503);
   }
   assert.equal(jwks.mock.callCount(), 1);
+});
+
+test("catalog cache shares normalized searches without exposing raw keys", async () => {
+  const values = new Map();
+  const events = [];
+  const cache = () => ({
+    get: async (key) => values.get(key),
+    set: async (key, result, options) => {
+      assert.doesNotMatch(key, /everdell/i);
+      assert.equal(options.ttl, 1800);
+      values.set(key, result);
+    },
+  });
+  const result = {
+    data: [makeRow("42", "Everdell")].map(({ thumbnail, ...row }) => row),
+    provider: "bgdb",
+  };
+  const load = async () => result;
+  const lookup = (query, provider) =>
+    cachedCatalogLookup({ operation: "search", query }, "provider-key", {
+      load: provider,
+      report: (event) => events.push(event),
+      store: cache,
+    });
+  assert.deepEqual(await lookup(" Everdell ", load), result);
+  assert.deepEqual(
+    await lookup("EVERDELL", () => assert.fail("hit called provider")),
+    result,
+  );
+  assert.deepEqual(events, ["miss", "hit"]);
+});
+
+test("expansion cache uses a longer TTL and does not cache failed or empty lookups", async () => {
+  const attempts = [];
+  const state = new Map();
+  const cache = () => ({
+    get: async (key) => state.get(key),
+    set: async (key, result, options) => {
+      assert.equal(options.ttl, 43200);
+      state.set(key, result);
+    },
+  });
+  const input = { operation: "expansions", gameId: makeRow("43", "Game").id };
+  const lookup = (load) =>
+    cachedCatalogLookup(input, "key", {
+      load,
+      report: (code) => attempts.push(code),
+      store: cache,
+    });
+  const rateLimit = Object.assign(new Error("rate_limited"), { status: 429 });
+  await assert.rejects(
+    lookup(async () => {
+      throw rateLimit;
+    }),
+    (error) => error === rateLimit,
+  );
+  await lookup(async () => ({ data: [], provider: "bgdb" }));
+  assert.equal(state.size, 0);
+  const { thumbnail, ...expansion } = makeRow(
+    "44",
+    "An Expansion",
+    "expansion",
+  );
+  const result = { data: [expansion], provider: "bgdb" };
+  assert.deepEqual(await lookup(async () => result), result);
+  assert.deepEqual(
+    await lookup(() => assert.fail("hit called provider")),
+    result,
+  );
+  assert.deepEqual(attempts, ["miss", "miss", "miss", "hit"]);
+});
+
+test("runtime cache failures do not prevent a successful catalog response", async () => {
+  const events = [];
+  const { thumbnail, ...row } = makeRow("45", "Dune");
+  const result = { data: [row], provider: "bgdb" };
+  const down = async () => {
+    throw new Error("cache unavailable");
+  };
+  assert.deepEqual(
+    await cachedCatalogLookup({ operation: "search", query: "Dune" }, "key", {
+      load: async () => result,
+      report: (event) => events.push(event),
+      store: () => ({ get: down, set: down }),
+    }),
+    result,
+  );
+  assert.deepEqual(events, ["read_error", "write_error"]);
 });
