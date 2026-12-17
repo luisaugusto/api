@@ -261,7 +261,7 @@ test("catalog cache shares normalized searches without exposing raw keys", async
     get: async (key) => values.get(key),
     set: async (key, result, options) => {
       assert.doesNotMatch(key, /everdell/i);
-      assert.equal(options.ttl, 1800);
+      assert.equal(options.ttl, 86_400);
       values.set(key, result);
     },
   });
@@ -290,7 +290,7 @@ test("expansion cache uses a longer TTL and does not cache failed or empty looku
   const cache = () => ({
     get: async (key) => state.get(key),
     set: async (key, result, options) => {
-      assert.equal(options.ttl, 43200);
+      assert.equal(options.ttl, 604_800);
       state.set(key, result);
     },
   });

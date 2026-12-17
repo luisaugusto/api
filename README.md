@@ -221,7 +221,7 @@ production app or ship debug credentials with any build.
 
 After App Check, the API uses [Vercel Runtime Cache](https://vercel.com/docs/caching/runtime-cache)
 to share successful, non-empty results across callers in the same region.
-Searches expire after 30 minutes; expansion lists expire after 12 hours. Keys
+Searches expire after 24 hours; expansion lists expire after 7 days. Keys
 are scoped to the operation and derived using a keyed hash, not raw search
 text. The cache is demand-driven, not a catalog mirror. No cache service setup
 is needed. Cache failures fall back to BGDB; errors (including 429) and empty

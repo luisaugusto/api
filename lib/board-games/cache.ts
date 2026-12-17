@@ -76,7 +76,7 @@ export const cachedCatalogLookup = async (
   const selected = cache;
   if (selected && result.data.length > 0) {
     try {
-      const ttl = input.operation === "search" ? 30 * 60 : 12 * 60 * 60;
+      const ttl = input.operation === "search" ? 86_400 : 604_800;
       await withDeadline(() => selected.set(key, result, { name: "", ttl }));
     } catch {
       report("write_error");
