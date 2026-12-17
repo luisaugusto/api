@@ -254,7 +254,7 @@ test("HTTP entry point enforces the configured Ledger app IDs before lookup", as
   assert.equal(jwks.mock.callCount(), 1);
 });
 
-test("catalog cache shares normalized searches without exposing raw keys", async () => {
+test("catalog cache matches exact parsed queries without exposing raw keys", async () => {
   const values = new Map();
   const events = [];
   const cache = () => ({
@@ -270,22 +270,36 @@ test("catalog cache shares normalized searches without exposing raw keys", async
     provider: "bgdb",
   };
   const load = async () => result;
-  const lookup = (query, provider) =>
-    cachedCatalogLookup({ operation: "search", query }, "provider-key", {
-      load: provider,
-      report: (event) => events.push(event),
-      store: cache,
-    });
+  const pending = [];
+  const lookup = async (query, provider) => {
+    const response = await cachedCatalogLookup(
+      parseCatalogRequest({ operation: "search", query }),
+      "provider-key",
+      {
+        load: provider,
+        report: (event) => events.push(event),
+        schedule: (work) => pending.push(work),
+        store: cache,
+      },
+    );
+    await Promise.all(pending.splice(0));
+    return response;
+  };
   assert.deepEqual(await lookup(" Everdell ", load), result);
   assert.deepEqual(
-    await lookup("EVERDELL", () => assert.fail("hit called provider")),
+    await lookup("Everdell", () => assert.fail("hit called provider")),
     result,
   );
-  assert.deepEqual(events, ["miss", "hit"]);
+  assert.deepEqual(await lookup("EVERDELL", load), result);
+  assert.deepEqual(await lookup("Éverdell", load), result);
+  assert.deepEqual(await lookup("E\u0301verdell", load), result);
+  assert.equal(values.size, 4);
+  assert.deepEqual(events, ["miss", "hit", "miss", "miss", "miss"]);
 });
 
 test("expansion cache uses a longer TTL and does not cache failed or empty lookups", async () => {
   const attempts = [];
+  const pending = [];
   const state = new Map();
   const cache = () => ({
     get: async (key) => state.get(key),
@@ -299,6 +313,7 @@ test("expansion cache uses a longer TTL and does not cache failed or empty looku
     cachedCatalogLookup(input, "key", {
       load,
       report: (code) => attempts.push(code),
+      schedule: (work) => pending.push(work),
       store: cache,
     });
   const rateLimit = Object.assign(new Error("rate_limited"), { status: 429 });
@@ -317,6 +332,7 @@ test("expansion cache uses a longer TTL and does not cache failed or empty looku
   );
   const result = { data: [expansion], provider: "bgdb" };
   assert.deepEqual(await lookup(async () => result), result);
+  await Promise.all(pending);
   assert.deepEqual(
     await lookup(() => assert.fail("hit called provider")),
     result,
@@ -324,10 +340,15 @@ test("expansion cache uses a longer TTL and does not cache failed or empty looku
   assert.deepEqual(attempts, ["miss", "miss", "miss", "hit"]);
 });
 
-test("runtime cache failures do not prevent a successful catalog response", async () => {
+test("runtime cache failures and pending writes do not prevent a response", async () => {
   const events = [];
+  const pending = [];
   const { thumbnail, ...row } = makeRow("45", "Dune");
   const result = { data: [row], provider: "bgdb" };
+  let rejectWrite;
+  const write = new Promise((_, reject) => {
+    rejectWrite = reject;
+  });
   const down = async () => {
     throw new Error("cache unavailable");
   };
@@ -335,10 +356,15 @@ test("runtime cache failures do not prevent a successful catalog response", asyn
     await cachedCatalogLookup({ operation: "search", query: "Dune" }, "key", {
       load: async () => result,
       report: (event) => events.push(event),
-      store: () => ({ get: down, set: down }),
+      schedule: (work) => pending.push(work),
+      store: () => ({ get: down, set: () => write }),
     }),
     result,
   );
+  assert.equal(pending.length, 1);
+  assert.deepEqual(events, ["read_error"]);
+  rejectWrite(new Error("cache write unavailable"));
+  await Promise.all(pending);
   assert.deepEqual(events, ["read_error", "write_error"]);
 });
 

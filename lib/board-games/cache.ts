@@ -1,5 +1,5 @@
 import { type CatalogInput, catalogRow } from "./catalog.js";
-import { type RuntimeCache, getCache } from "@vercel/functions";
+import { type RuntimeCache, getCache, waitUntil } from "@vercel/functions";
 import { createHmac } from "node:crypto";
 import { z } from "zod";
 
@@ -12,12 +12,10 @@ type Result = Awaited<ReturnType<typeof import("./catalog.js").catalogLookup>>;
 type Store = Pick<RuntimeCache, "get" | "set">;
 
 const keyFor = (input: CatalogInput, secret: string): string => {
-  const value =
-    input.operation === "search"
-      ? input.query.trim().normalize("NFC").toLowerCase()
-      : input.gameId.toLowerCase();
+  // Use the same parsed value as the upstream URL, including case and Unicode.
+  const value = input.operation === "search" ? input.query : input.gameId;
   const digest = createHmac("sha256", secret).update(value).digest("hex");
-  return `ledger-bgdb-v1:${input.operation}:${digest}`;
+  return `ledger-bgdb-v2:${input.operation}:${digest}`;
 };
 
 const withDeadline = async <T>(operation: () => Promise<T>): Promise<T> => {
@@ -34,16 +32,44 @@ const withDeadline = async <T>(operation: () => Promise<T>): Promise<T> => {
   }
 };
 
+const writeLater = ({
+  cache,
+  key,
+  report,
+  result,
+  schedule,
+  ttl,
+}: {
+  cache: Store;
+  key: string;
+  report: (code: "write_error") => void;
+  result: Result;
+  schedule: typeof waitUntil;
+  ttl: number;
+}): void => {
+  try {
+    schedule(
+      withDeadline(() => cache.set(key, result, { name: "", ttl })).catch(() =>
+        report("write_error"),
+      ),
+    );
+  } catch {
+    report("write_error");
+  }
+};
+
 export const cachedCatalogLookup = async (
   input: CatalogInput,
   secret: string,
   {
     load,
     report,
+    schedule = waitUntil,
     store = getCache,
   }: {
     load: () => Promise<Result>;
     report: (code: "hit" | "miss" | "read_error" | "write_error") => void;
+    schedule?: typeof waitUntil;
     store?: () => Store;
   },
 ): Promise<Result> => {
@@ -73,14 +99,9 @@ export const cachedCatalogLookup = async (
 
   // No prefetching, empty-result cache, or cache writes for failed requests.
   const result = await load();
-  const selected = cache;
-  if (selected && result.data.length > 0) {
-    try {
-      const ttl = input.operation === "search" ? 86_400 : 604_800;
-      await withDeadline(() => selected.set(key, result, { name: "", ttl }));
-    } catch {
-      report("write_error");
-    }
+  if (cache && result.data.length > 0) {
+    const ttl = input.operation === "search" ? 86_400 : 604_800;
+    writeLater({ cache, key, report, result, schedule, ttl });
   }
   return result;
 };
