@@ -8,6 +8,8 @@ import {
   parseCatalogRequest,
 } from "../../lib/board-games/catalog.js";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
+import { cachedCatalogLookup } from "../../lib/board-games/cache.js";
+import { reportCacheMetric } from "../../lib/board-games/cache-metrics.js";
 
 const config = (): (AppCheckConfig & { key: string }) | undefined => {
   const key = process.env.BGDB_API_KEY?.trim();
@@ -70,8 +72,24 @@ const lookup = async (
   key: string,
 ): Promise<void> => {
   try {
-    const result = await catalogLookup(body, key);
-    outcome(body.operation, "ok");
+    const result = await cachedCatalogLookup(body, key, {
+      load: async () => {
+        const providerResult = await catalogLookup(body, key);
+        outcome(body.operation, "ok");
+        return providerResult;
+      },
+      report: (code) => {
+        reportCacheMetric({ operation: body.operation, outcome: code });
+        // eslint-disable-next-line no-console
+        console.info(
+          JSON.stringify({
+            code,
+            event: "board_game_catalog_cache",
+            operation: body.operation,
+          }),
+        );
+      },
+    });
     res.status(200).json(result);
   } catch (error) {
     if (!(error instanceof CatalogError)) throw error;

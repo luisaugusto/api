@@ -7,6 +7,8 @@ import {
   parseCatalogRequest,
 } from "../dist/lib/board-games/catalog.js";
 import handler from "../dist/api/board-games/index.js";
+import { reportCacheMetric } from "../dist/lib/board-games/cache-metrics.js";
+import { cachedCatalogLookup } from "../dist/lib/board-games/cache.js";
 
 const makeRow = (id, name, kind = "game", yearPublished = null) => ({
   id: "aa136100-0b18-4441-a3ae-0e22fd7665" + id,
@@ -250,4 +252,174 @@ test("HTTP entry point enforces the configured Ledger app IDs before lookup", as
     assert.equal((await run("POST", prod)).status, 503);
   }
   assert.equal(jwks.mock.callCount(), 1);
+});
+
+test("catalog cache matches exact parsed queries without exposing raw keys", async () => {
+  const values = new Map();
+  const events = [];
+  const cache = () => ({
+    get: async (key) => values.get(key),
+    set: async (key, result, options) => {
+      assert.doesNotMatch(key, /everdell/i);
+      assert.equal(options.ttl, 86_400);
+      values.set(key, result);
+    },
+  });
+  const result = {
+    data: [makeRow("42", "Everdell")].map(({ thumbnail, ...row }) => row),
+    provider: "bgdb",
+  };
+  const load = async () => result;
+  const pending = [];
+  const lookup = async (query, provider) => {
+    const response = await cachedCatalogLookup(
+      parseCatalogRequest({ operation: "search", query }),
+      "provider-key",
+      {
+        load: provider,
+        report: (event) => events.push(event),
+        schedule: (work) => pending.push(work),
+        store: cache,
+      },
+    );
+    await Promise.all(pending.splice(0));
+    return response;
+  };
+  assert.deepEqual(await lookup(" Everdell ", load), result);
+  assert.deepEqual(
+    await lookup("Everdell", () => assert.fail("hit called provider")),
+    result,
+  );
+  assert.deepEqual(await lookup("EVERDELL", load), result);
+  assert.deepEqual(await lookup("Éverdell", load), result);
+  assert.deepEqual(await lookup("E\u0301verdell", load), result);
+  assert.equal(values.size, 4);
+  assert.deepEqual(events, ["miss", "hit", "miss", "miss", "miss"]);
+});
+
+test("expansion cache uses a longer TTL and does not cache failed or empty lookups", async () => {
+  const attempts = [];
+  const pending = [];
+  const state = new Map();
+  const cache = () => ({
+    get: async (key) => state.get(key),
+    set: async (key, result, options) => {
+      assert.equal(options.ttl, 604_800);
+      state.set(key, result);
+    },
+  });
+  const input = { operation: "expansions", gameId: makeRow("43", "Game").id };
+  const lookup = (load) =>
+    cachedCatalogLookup(input, "key", {
+      load,
+      report: (code) => attempts.push(code),
+      schedule: (work) => pending.push(work),
+      store: cache,
+    });
+  const rateLimit = Object.assign(new Error("rate_limited"), { status: 429 });
+  await assert.rejects(
+    lookup(async () => {
+      throw rateLimit;
+    }),
+    (error) => error === rateLimit,
+  );
+  await lookup(async () => ({ data: [], provider: "bgdb" }));
+  assert.equal(state.size, 0);
+  const { thumbnail, ...expansion } = makeRow(
+    "44",
+    "An Expansion",
+    "expansion",
+  );
+  const result = { data: [expansion], provider: "bgdb" };
+  assert.deepEqual(await lookup(async () => result), result);
+  await Promise.all(pending);
+  assert.deepEqual(
+    await lookup(() => assert.fail("hit called provider")),
+    result,
+  );
+  assert.deepEqual(attempts, ["miss", "miss", "miss", "hit"]);
+});
+
+test("runtime cache failures and pending writes do not prevent a response", async () => {
+  const events = [];
+  const pending = [];
+  const { thumbnail, ...row } = makeRow("45", "Dune");
+  const result = { data: [row], provider: "bgdb" };
+  let rejectWrite;
+  const write = new Promise((_, reject) => {
+    rejectWrite = reject;
+  });
+  const down = async () => {
+    throw new Error("cache unavailable");
+  };
+  assert.deepEqual(
+    await cachedCatalogLookup({ operation: "search", query: "Dune" }, "key", {
+      load: async () => result,
+      report: (event) => events.push(event),
+      schedule: (work) => pending.push(work),
+      store: () => ({ get: down, set: () => write }),
+    }),
+    result,
+  );
+  assert.equal(pending.length, 1);
+  assert.deepEqual(events, ["read_error"]);
+  rejectWrite(new Error("cache write unavailable"));
+  await Promise.all(pending);
+  assert.deepEqual(events, ["read_error", "write_error"]);
+});
+
+test("optional PostHog cache events contain only anonymous operational fields", async () => {
+  let pending;
+  let payload;
+  reportCacheMetric(
+    { operation: "search", outcome: "hit", query: "Private note" },
+    {
+      token: "phc_test",
+      schedule: (promise) => {
+        pending = promise;
+      },
+      send: async (url, init) => {
+        assert.equal(url, "https://us.i.posthog.com/i/v0/e/");
+        assert.equal(init.redirect, "error");
+        assert.deepEqual(init.headers, { "content-type": "application/json" });
+        payload = JSON.parse(init.body);
+        return new Response(null, { status: 200 });
+      },
+    },
+  );
+  assert.ok(pending);
+  await pending;
+  assert.deepEqual(payload, {
+    api_key: "phc_test",
+    event: "board_game_catalog_cache",
+    properties: {
+      distinct_id: "tabletop-ledger-catalog-api",
+      service: "tabletop-ledger-catalog-api",
+      operation: "search",
+      outcome: "hit",
+      $process_person_profile: false,
+      $geoip_disable: true,
+    },
+  });
+});
+
+test("PostHog metrics are disabled without a project token and tolerate transport failure", async () => {
+  const metric = { operation: "expansions", outcome: "miss" };
+  for (const token of ["", "phx_personal"]) {
+    reportCacheMetric(metric, {
+      token,
+      schedule: () => assert.fail("must not schedule"),
+    });
+  }
+  let pending;
+  reportCacheMetric(metric, {
+    token: "phc_test",
+    schedule: (promise) => {
+      pending = promise;
+    },
+    send: async () => {
+      throw new Error("offline");
+    },
+  });
+  await assert.doesNotReject(pending);
 });

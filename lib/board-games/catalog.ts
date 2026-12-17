@@ -14,7 +14,7 @@ const request = z.discriminatedUnion("operation", [
   z.strictObject({ gameId: id, operation: z.literal("expansions") }),
 ]);
 
-const row = z.object({
+export const catalogRow = z.object({
   id,
   kind: z.enum(["game", "expansion"]),
   name: z.string().trim().min(1).max(300),
@@ -29,11 +29,11 @@ const expansionData = z.object({
   }),
 });
 
-type Input = z.infer<typeof request>;
-type Row = z.infer<typeof row>;
+export type CatalogInput = z.infer<typeof request>;
+type Row = z.infer<typeof catalogRow>;
 type Transport = (path: string, key: string) => Promise<Response>;
 
-export const parseCatalogRequest = (body: unknown): Input | undefined =>
+export const parseCatalogRequest = (body: unknown): CatalogInput | undefined =>
   request.safeParse(body).data;
 
 // The origin is fixed at client construction.
@@ -59,7 +59,7 @@ const requestProvider: Transport = async (path, key) => {
   return new Response(await response.body.text(), { headers, status: 200 });
 };
 
-const providerPath = (input: Input): string => {
+const providerPath = (input: CatalogInput): string => {
   if (input.operation === "expansions") return `/v1/games/${input.gameId}`;
   const params = new URLSearchParams();
   params.set("q", input.query);
@@ -84,7 +84,10 @@ const retryDelay = (value: string | null): number => {
     : 60;
 };
 
-const upstreamError = (response: Response, input: Input): CatalogError => {
+const upstreamError = (
+  response: Response,
+  input: CatalogInput,
+): CatalogError => {
   if (response.status === 429) {
     return new CatalogError(429, "rate_limited", {
       retryAfter: retryDelay(response.headers.get("retry-after")),
@@ -104,7 +107,7 @@ const uniqueRows = (
 ): Row[] => {
   const unique = new Map<string, Row>();
   for (const value of rows) {
-    const parsed = row.safeParse(value);
+    const parsed = catalogRow.safeParse(value);
     if (parsed.data?.kind === kind && !unique.has(parsed.data.id)) {
       unique.set(parsed.data.id, parsed.data);
     }
@@ -113,7 +116,7 @@ const uniqueRows = (
   return [...unique.values()];
 };
 
-const rowsFrom = (payload: unknown, input: Input): Row[] =>
+const rowsFrom = (payload: unknown, input: CatalogInput): Row[] =>
   input.operation === "search"
     ? uniqueRows(searchData.parse(payload).data, "game", 5)
     : uniqueRows(
@@ -123,7 +126,7 @@ const rowsFrom = (payload: unknown, input: Input): Row[] =>
       );
 
 export const catalogLookup = async (
-  input: Input,
+  input: CatalogInput,
   key: string,
   transport: Transport = requestProvider,
 ): Promise<{ data: Row[]; provider: "bgdb" }> => {

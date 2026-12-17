@@ -219,11 +219,34 @@ Firebase debug token private and register it only on the Preview app. The API
 still requires a valid App Check token. Do not register a debug token on the
 production app or ship debug credentials with any build.
 
+After App Check, the API uses [Vercel Runtime Cache](https://vercel.com/docs/caching/runtime-cache)
+to share successful, non-empty results across callers in the same region.
+Searches expire after 24 hours; expansion lists expire after 7 days. Keys
+are scoped to the operation and derived using a keyed hash, not raw search
+text. Keys preserve the case and Unicode of the trimmed query sent upstream.
+Writes run in the background without holding up the response. The cache is demand-driven, not a catalog mirror. No cache service setup
+is needed. Cache failures fall back to BGDB; errors (including 429) and empty
+results are not stored. Responses remain private and non-cacheable by clients
+or CDNs via HTTP. Vercel logs `board_game_catalog_cache` with the operation
+and hit, miss, or cache-error status, without keys or query text.
+
+Ledger iOS user analytics remains consent-gated. Independently, an operator
+can opt in to backend-only cache operations telemetry. Set
+`LEDGER_CACHE_POSTHOG_PROJECT_TOKEN` in Vercel **Production**
+and redeploy to send those operational outcomes to the US PostHog project.
+Use a project ingestion token (`phc_…`), never a personal API key. Leave it
+unset to disable delivery. Events use a static service identity with person
+profiles and GeoIP disabled. No user/device identifiers, raw queries, or IP headers
+are forwarded. Delivery is best effort, outside the response path with a
+one-second timeout, so Vercel logs remain the source for exact counts.
+In PostHog, count `board_game_catalog_cache` grouped by `outcome` and
+`operation`. For hit rate, use hit / (hit + miss + read_error); a separate
+write_error can occur after a miss and is not another lookup.
+
 Vercel logs one `board_game_provider_request` per provider call, by operation
 and outcome. An upstream 429 rate is 429 outcomes divided by all provider
-attempts. Authentication rejections, invalid input, app-local cache hits and
+attempts. Authentication rejections, invalid input, cache hits and
 client cooldowns do not count toward that denominator. The route never logs
-search text, IDs, tokens or raw provider responses. Keep any PostHog reporting
-in Ledger consent-gated.
+search text, IDs, tokens or raw provider responses.
 
 Run `npm run test:board-games` for the route, parser, upstream and App Check tests.
