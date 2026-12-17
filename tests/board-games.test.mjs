@@ -7,6 +7,7 @@ import {
   parseCatalogRequest,
 } from "../dist/lib/board-games/catalog.js";
 import handler from "../dist/api/board-games/index.js";
+import { reportCacheMetric } from "../dist/lib/board-games/cache-metrics.js";
 import { cachedCatalogLookup } from "../dist/lib/board-games/cache.js";
 
 const makeRow = (id, name, kind = "game", yearPublished = null) => ({
@@ -339,4 +340,60 @@ test("runtime cache failures do not prevent a successful catalog response", asyn
     result,
   );
   assert.deepEqual(events, ["read_error", "write_error"]);
+});
+
+test("optional PostHog cache events contain only anonymous operational fields", async () => {
+  let pending;
+  let payload;
+  reportCacheMetric(
+    { operation: "search", outcome: "hit", query: "Private note" },
+    {
+      token: "phc_test",
+      schedule: (promise) => {
+        pending = promise;
+      },
+      send: async (url, init) => {
+        assert.equal(url, "https://us.i.posthog.com/i/v0/e/");
+        assert.equal(init.redirect, "error");
+        assert.deepEqual(init.headers, { "content-type": "application/json" });
+        payload = JSON.parse(init.body);
+        return new Response(null, { status: 200 });
+      },
+    },
+  );
+  assert.ok(pending);
+  await pending;
+  assert.deepEqual(payload, {
+    api_key: "phc_test",
+    event: "board_game_catalog_cache",
+    properties: {
+      distinct_id: "tabletop-ledger-catalog-api",
+      service: "tabletop-ledger-catalog-api",
+      operation: "search",
+      outcome: "hit",
+      $process_person_profile: false,
+      $geoip_disable: true,
+    },
+  });
+});
+
+test("PostHog metrics are disabled without a project token and tolerate transport failure", async () => {
+  const metric = { operation: "expansions", outcome: "miss" };
+  for (const token of ["", "phx_personal"]) {
+    reportCacheMetric(metric, {
+      token,
+      schedule: () => assert.fail("must not schedule"),
+    });
+  }
+  let pending;
+  reportCacheMetric(metric, {
+    token: "phc_test",
+    schedule: (promise) => {
+      pending = promise;
+    },
+    send: async () => {
+      throw new Error("offline");
+    },
+  });
+  await assert.doesNotReject(pending);
 });

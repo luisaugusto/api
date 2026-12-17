@@ -9,6 +9,7 @@ import {
 } from "../../lib/board-games/catalog.js";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { cachedCatalogLookup } from "../../lib/board-games/cache.js";
+import { reportCacheMetric } from "../../lib/board-games/cache-metrics.js";
 
 const config = (): (AppCheckConfig & { key: string }) | undefined => {
   const key = process.env.BGDB_API_KEY?.trim();
@@ -78,6 +79,7 @@ const lookup = async (
         return providerResult;
       },
       report: (code) => {
+        reportCacheMetric({ operation: body.operation, outcome: code });
         // eslint-disable-next-line no-console
         console.info(
           JSON.stringify({

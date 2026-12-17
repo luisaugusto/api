@@ -229,6 +229,17 @@ results are not stored. Responses remain private and non-cacheable by clients
 or CDNs via HTTP. Vercel logs `board_game_catalog_cache` with the operation
 and hit, miss, or cache-error status, without keys or query text.
 
+Optionally set `LEDGER_CACHE_POSTHOG_PROJECT_TOKEN` in Vercel **Production**
+and redeploy to send those operational outcomes to the US PostHog project.
+Use a project ingestion token (`phc_…`), never a personal API key. Leave it
+unset to disable delivery. Events use a static service identity with person
+profiles and GeoIP disabled. No user/client IDs, raw queries, or IP headers
+are forwarded. Delivery is best effort, outside the response path with a
+one-second timeout, so Vercel logs remain the source for exact counts.
+In PostHog, count `board_game_catalog_cache` grouped by `outcome` and
+`operation`. For hit rate, use hit / (hit + miss + read_error); a separate
+write_error can occur after a miss and is not another lookup.
+
 Vercel logs one `board_game_provider_request` per provider call, by operation
 and outcome. An upstream 429 rate is 429 outcomes divided by all provider
 attempts. Authentication rejections, invalid input, cache hits and
