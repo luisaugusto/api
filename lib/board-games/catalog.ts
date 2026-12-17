@@ -5,7 +5,7 @@ const id = z.string().uuid();
 const query = z
   .string()
   .trim()
-  .min(3)
+  .min(2)
   .max(80)
   .regex(/^[^\p{Cc}]+$/u);
 
