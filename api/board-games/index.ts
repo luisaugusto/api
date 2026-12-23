@@ -100,10 +100,10 @@ const lookup = async (
   }
 };
 
-export default async function handler(
+const localHandler = async (
   req: VercelRequest,
   res: VercelResponse,
-): Promise<void> {
+): Promise<void> => {
   res.setHeader("Cache-Control", "private, no-store");
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
@@ -128,4 +128,86 @@ export default async function handler(
     return;
   }
   await lookup(res, body, settings.key);
+};
+
+// Keep installed versions on their original URL. The destination verifies App
+// Check identities and owns validation, caching and provider calls.
+const destination = "https://tabletopledger.com/api/board-games";
+
+const requestBody = (req: VercelRequest): string | undefined => {
+  // Vercel parses JSON bodies before invoking this handler.
+  const contentType = req.headers["content-type"];
+  return typeof contentType === "string" &&
+    contentType.split(";")[0] === "application/json"
+    ? JSON.stringify(req.body)
+    : undefined;
+};
+
+const forward = async (
+  req: VercelRequest,
+  res: VercelResponse,
+  { token, body }: { token: string; body: string | undefined },
+): Promise<void> => {
+  const signal = AbortSignal.timeout(7500);
+  try {
+    const headers = new Headers({ "X-Firebase-AppCheck": token });
+    const contentType = req.headers["content-type"];
+    if (typeof contentType === "string")
+      headers.set("Content-Type", contentType);
+    const result = await fetch(destination, {
+      ...(body === undefined ? {} : { body }),
+      cache: "no-store",
+      headers,
+      method: "POST",
+      // Do not forward an App Check credential to another host.
+      redirect: "error",
+      signal,
+    });
+    // Do not expose platform HTML errors or redirect pages to app clients.
+    if (!result.headers.get("content-type")?.startsWith("application/json")) {
+      await result.body?.cancel();
+      respond(res, 502, "upstream_response");
+      return;
+    }
+    const payload: unknown = await result.json();
+    const retryAfter = result.headers.get("retry-after");
+    if (retryAfter !== null) res.setHeader("Retry-After", retryAfter);
+    res.status(result.status).json(payload);
+  } catch {
+    // Never retry automatically. The upstream may already have used quota.
+    // Never log the request, token, response or raw exception.
+    if (signal.aborted) respond(res, 504, "upstream_timeout");
+    else respond(res, 502, "upstream_transport");
+  }
+};
+
+export default async function handler(
+  req: VercelRequest,
+  res: VercelResponse,
+): Promise<void> {
+  // Explicit rollback only, never an automatic retry.
+  if (process.env.LEDGER_CATALOG_LOCAL_ROLLBACK === "true") {
+    await localHandler(req, res);
+    return;
+  }
+
+  res.setHeader("Cache-Control", "private, no-store");
+  if (req.method !== "POST") {
+    res.setHeader("Allow", "POST");
+    respond(res, 405, "method_not_allowed");
+    return;
+  }
+  const token = req.headers["x-firebase-appcheck"];
+  if (typeof token !== "string" || !token || token.length > 4096) {
+    respond(res, 401, "app_not_verified");
+    return;
+  }
+  let body: string | undefined;
+  try {
+    body = requestBody(req);
+  } catch {
+    respond(res, 400, "invalid_request");
+    return;
+  }
+  await forward(req, res, { body, token });
 }
