@@ -56,7 +56,10 @@ test("accepts and forwards a two-character game title", async () => {
     assert.equal(path, "/v1/suggest?q=Go&limit=20");
     return Response.json({ data: [makeRow("20", "Go")] });
   });
-  assert.deepEqual(result.data.map((game) => game.name), ["Go"]);
+  assert.deepEqual(
+    result.data.map((game) => game.name),
+    ["Go"],
+  );
 });
 
 test("forwards a bounded BGDB lookup and keeps distinct Dune editions, without covers", async () => {
@@ -186,7 +189,7 @@ test("App Check requires a signed, unexpired token for the exact Ledger registra
   }
 });
 
-test("HTTP entry point enforces the configured Ledger app IDs before lookup", async (t) => {
+test("Explicit rollback enforces the configured Ledger app IDs before lookup", async (t) => {
   const run = async (method, token) => {
     const headers = {};
     let status, body;
@@ -207,6 +210,7 @@ test("HTTP entry point enforces the configured Ledger app IDs before lookup", as
     return { status, headers, body };
   };
   const envKeys = [
+    "LEDGER_CATALOG_LOCAL_ROLLBACK",
     "BGDB_API_KEY",
     "LEDGER_FIREBASE_PROJECT_NUMBER",
     "LEDGER_FIREBASE_APP_ID",
@@ -220,6 +224,7 @@ test("HTTP entry point enforces the configured Ledger app IDs before lookup", as
       else process.env[key] = existing[index];
     });
   });
+  process.env.LEDGER_CATALOG_LOCAL_ROLLBACK = "true";
   assert.equal((await run("GET")).status, 405);
   assert.equal((await run("POST")).status, 503);
   process.env.BGDB_API_KEY = "synthetic-token";
@@ -432,4 +437,118 @@ test("PostHog metrics are disabled without a project token and tolerate transpor
     },
   });
   await assert.doesNotReject(pending);
+});
+
+test("Compatibility endpoint forwards both catalog operations and preserves the HTTP contract", async (t) => {
+  const rollback = process.env.LEDGER_CATALOG_LOCAL_ROLLBACK;
+  delete process.env.LEDGER_CATALOG_LOCAL_ROLLBACK;
+  t.after(() => {
+    if (rollback === undefined)
+      delete process.env.LEDGER_CATALOG_LOCAL_ROLLBACK;
+    else process.env.LEDGER_CATALOG_LOCAL_ROLLBACK = rollback;
+  });
+  const run = async ({
+    method = "POST",
+    proof = "synthetic-app-proof",
+    body,
+    contentType = "application/json;charset=utf-8",
+  } = {}) => {
+    let result;
+    const headers = {};
+    await handler(
+      {
+        method,
+        headers: {
+          "content-type": contentType,
+          "x-firebase-appcheck": proof,
+          cookie: "never-forward",
+          "x-untrusted-other-header": "never-forward",
+        },
+        body,
+      },
+      {
+        setHeader: (key, value) => {
+          headers[key] = value;
+        },
+        status: (status) => ({
+          json: (payload) => {
+            result = { status, payload, headers };
+          },
+        }),
+      },
+    );
+    assert.equal(headers["Cache-Control"], "private, no-store");
+    return result;
+  };
+  let response = () => Response.json({ provider: "bgdb", data: [] });
+  const spy = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://tabletopledger.com/api/board-games");
+    assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.cache, "no-store");
+    assert.equal(
+      options.headers.get("x-firebase-appcheck"),
+      "synthetic-app-proof",
+    );
+    assert.equal(
+      options.headers.get("content-type"),
+      "application/json;charset=utf-8",
+    );
+    assert.equal(options.headers.get("cookie"), null);
+    assert.equal(options.headers.get("x-untrusted-other-header"), null);
+    return response(JSON.parse(options.body));
+  });
+  const search = { operation: "search", query: "Go" };
+  const expansions = {
+    operation: "expansions",
+    gameId: "aa136100-0b18-4441-a3ae-0e22fd766510",
+  };
+  assert.equal((await run({ method: "GET" })).status, 405);
+  assert.equal((await run({ proof: "" })).status, 401);
+  assert.equal((await run({ proof: "x".repeat(4097) })).status, 401);
+  assert.equal(spy.mock.callCount(), 0);
+  for (const request of [search, expansions]) {
+    response = (value) => {
+      assert.deepEqual(value, request);
+      return Response.json({
+        provider: "bgdb",
+        data: [makeRow("20", "Example")],
+      });
+    };
+    const result = await run({ body: request });
+    assert.equal(result.status, 200);
+    assert.equal(result.payload.data[0].name, "Example");
+  }
+  for (const [status, code] of [
+    [400, "invalid_request"],
+    [401, "app_not_verified"],
+    [503, "catalog_not_configured"],
+    [429, "rate_limited"],
+    [504, "upstream_timeout"],
+  ]) {
+    response = () =>
+      Response.json(
+        { error: { code } },
+        { status, headers: status === 429 ? { "Retry-After": "12" } : {} },
+      );
+    const result = await run({ body: search });
+    assert.equal(result.status, status);
+    assert.deepEqual(result.payload, { error: { code } });
+    if (status === 429) assert.equal(result.headers["Retry-After"], "12");
+  }
+  response = () => new Response("<html>upstream error</html>", { status: 502 });
+  assert.deepEqual((await run({ body: search })).payload, {
+    error: { code: "upstream_response" },
+  });
+  response = () => {
+    throw new Error("private error, not returned");
+  };
+  const failure = await run({ body: search });
+  assert.equal(failure.status, 502);
+  assert.deepEqual(failure.payload, { error: { code: "upstream_transport" } });
+  assert.equal(
+    spy.mock.callCount(),
+    9,
+    "no fallback or duplicate upstream attempt",
+  );
 });

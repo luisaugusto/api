@@ -196,8 +196,23 @@ not allowed. Both builds use the same endpoint and share the upstream quota.
   `401 app_not_verified` means App Check failed; `503 catalog_not_configured`
   means this deployment isn't enabled. Other upstream failures map to sanitized 502/504.
 
-In Vercel, set these on the `api` project's **Production** environment, then
-deploy the updated backend. Register both Apple apps in the **same Firebase
+This is now the compatibility URL for already-installed Ledger versions. It
+forwards authenticated JSON POST requests server-side to
+`https://tabletopledger.com/api/board-games` without a client redirect, cookies,
+or arbitrary headers. The destination verifies App Check and owns all provider
+calls, caching and diagnostics. Status, JSON payload and Retry-After are relayed;
+responses remain private and no-store. Do not merge/deploy this change until the
+new production endpoint is configured and both production and Preview signed
+app identities have been verified there. Then verify both the old and new
+URLs with an installed app, including 401 and 429 behavior in controlled tests.
+
+For rollback, restore the prior Vercel production deployment or set
+`LEDGER_CATALOG_LOCAL_ROLLBACK=true` in this project and redeploy, keeping the
+existing local provider variables below until migration acceptance. This
+switch is explicit: do not automatically retry a failed forwarded request.
+The old route must remain live while installed builds still reference it.
+
+For the retained local rollback handler, keep these on the `api` project's **Production** environment until migration acceptance. Register both Apple apps in the **same Firebase
 project**. No separate Vercel Preview deployment is required.
 
 - `BGDB_API_KEY`: mark **Sensitive**, server only. Confirm the plan covers the
