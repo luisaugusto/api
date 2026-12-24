@@ -32,3 +32,19 @@ jobs:
           compiler_version="$(npx --no-install tsc --version)"
           echo "$compiler_version"
           [[ "$compiler_version" == "Version 7."* ]]
+
+      - name: Run API board-game tests
+        shell: bash
+        run: |
+          npx --no-install tsc
+          node --test --test-reporter=junit tests/board-games.test.mjs |
+            python3 .github/scripts/api-junit.py
+
+      - name: Publish API JUnit results
+        if: ${{ !cancelled() && hashFiles('api-junit.xml') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-junit-test-results-attempt-${{ github.run_attempt }}
+          path: api-junit.xml
+          if-no-files-found: error
+          retention-days: 14
