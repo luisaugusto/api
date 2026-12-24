@@ -10,7 +10,8 @@ duration = 0.0
 for case in source.iter("testcase"):
     # Node emits a synthetic file-level pass when no tests are registered.
     name = case.attrib["name"]
-    if name.endswith(".mjs") and case.get("file", name).endswith(name):
+    file_case = name.endswith(".mjs") and case.get("file", name).endswith(name)
+    if file_case and case.find("failure") is None and case.find("error") is None:
         continue
     seconds = case.attrib["time"]
     duration += float(seconds)
