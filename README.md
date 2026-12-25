@@ -265,3 +265,34 @@ client cooldowns do not count toward that denominator. The route never logs
 search text, IDs, tokens or raw provider responses.
 
 Run `npm run test:board-games` for the route, parser, upstream and App Check tests.
+
+## Automated Claude code review
+
+The pull-request workflow uses Anthropic's official Claude Code action and
+`code-review@claude-code-plugins` plugin, matching Tabletop Ledger iOS.
+Reviews use a Claude subscription OAuth token and the installed Claude GitHub
+App for inline findings or a review summary under the Claude bot identity.
+The official plugin chooses its own review models and may skip drafts,
+trivial/automated PRs or a PR it has already reviewed.
+
+One-time setup (before merging):
+
+- Follow [Claude Code Action setup](https://github.com/anthropics/claude-code-action/blob/main/docs/setup.md)
+  to authorize a subscription token. Store it as the repository Actions secret
+  `CLAUDE_CODE_OAUTH_TOKEN`.
+- Set the same secret name under **Dependabot secrets** to allow review of
+  eligible dependency PRs. Dependabot's own secret store is separate from
+  Actions. Do not commit a credential or place it in a Vercel environment.
+- The Claude GitHub App is already installed for this repository. Its
+  short-lived repository-scoped token publishes review comments; the workflow's
+  GitHub token only needs read access and OIDC.
+- The separate, interactive `@claude` workflow still uses
+  `ANTHROPIC_API_KEY`; its credential and behavior are unchanged.
+
+Review runs on opened, updated, reopened, and ready-for-review PRs. Drafts,
+forks and arbitrary bot authors are excluded. The review checks out the base
+revision, and does not install or test PR-provided code in the credentialed
+review job. Regular lint, tests and deployment checks remain separate and
+unchanged. After merging, verify a review on a normal eligible PR and confirm
+its findings or summary appear under Claude's identity. A plugin-skipped PR
+does not prove that the OAuth setup is working.
